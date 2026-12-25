@@ -5,3 +5,4 @@ target/
 *.log
 .DS_Store
 AGENTS.md
+ARCHITECTURE_NOTES.md

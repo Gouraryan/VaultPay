@@ -17,7 +17,7 @@ jobs:
       matrix:
         service:
           - account-service
-          # - transaction-service
+          - transaction-service
           # - payment-service
           # - fraud-detection-service
           # - notification-service
