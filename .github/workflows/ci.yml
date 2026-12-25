@@ -18,8 +18,8 @@ jobs:
         service:
           - account-service
           - transaction-service
-          # - payment-service
-          # - fraud-detection-service
+          - payment-service
+          - fraud-detection-service
           # - notification-service
           # - api-gateway
 
