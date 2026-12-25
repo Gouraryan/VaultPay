@@ -1,8 +1,24 @@
 name: vaultpay
 
+x-database: &database
+  DB_USERNAME: ${POSTGRES_USER:-vaultpay}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:-vaultpay}
+
+x-app-health: &app-health
+  interval: 15s
+  timeout: 8s
+  retries: 8
+  start_period: 120s
+
 services:
   postgres:
     image: postgres:16-alpine
+    networks: [vaultpay-network]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     ports:
       - "127.0.0.1:5432:5432"
     environment:
@@ -15,11 +31,18 @@ services:
 
   redis:
     image: redis:7-alpine
+    networks: [vaultpay-network]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     ports:
       - "127.0.0.1:6379:6379"
 
   zookeeper:
     image: confluentinc/cp-zookeeper:7.4.0
+    networks: [vaultpay-network]
     ports:
       - "127.0.0.1:2181:2181"
     environment:
@@ -28,6 +51,13 @@ services:
 
   kafka:
     image: confluentinc/cp-kafka:7.4.0
+    networks: [vaultpay-network]
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "kafka:29092", "--list"]
+      interval: 15s
+      timeout: 12s
+      retries: 12
+      start_period: 20s
     depends_on:
       - zookeeper
     ports:
@@ -44,6 +74,97 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
+  account-service:
+    build: ./account-service
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/actuator/health"]
+    networks: [vaultpay-network]
+    ports: ["127.0.0.1:8081:8081"]
+    environment:
+      <<: *database
+      DB_URL: jdbc:postgresql://postgres:5432/account_db
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+
+  transaction-service:
+    build: ./transaction-service
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/actuator/health"]
+    networks: [vaultpay-network]
+    ports: ["127.0.0.1:8082:8082"]
+    environment:
+      <<: *database
+      DB_URL: jdbc:postgresql://postgres:5432/transaction_db
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_DATA_REDIS_HOST: redis
+      ACCOUNT_SERVICE_URL: http://account-service:8081
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      account-service: {condition: service_healthy}
+
+  payment-service:
+    build: ./payment-service
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8083/actuator/health"]
+    networks: [vaultpay-network]
+    ports: ["127.0.0.1:8083:8083"]
+    environment:
+      <<: *database
+      DB_URL: jdbc:postgresql://postgres:5432/payment_db
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-local-only}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-local-only}
+      # Blank enables unsigned webhooks for local development only.
+      RAZORPAY_WEBHOOK_SECRET: "${RAZORPAY_WEBHOOK_SECRET:-}"
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+
+  fraud-detection-service:
+    build: ./fraud-detection-service
+    networks: [vaultpay-network]
+    ports: ["127.0.0.1:8084:8084"]
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_DATA_REDIS_HOST: redis
+      ACCOUNT_SERVICE_URL: http://account-service:8081
+    depends_on:
+      kafka: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      account-service: {condition: service_healthy}
+
+  notification-service:
+    build: ./notification-service
+    networks: [vaultpay-network]
+    ports: ["127.0.0.1:8085:8085"]
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka: {condition: service_healthy}
+
+  api-gateway:
+    build: ./api-gateway
+    networks: [vaultpay-network]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      SPRING_DATA_REDIS_HOST: redis
+    depends_on:
+      redis: {condition: service_healthy}
+      account-service: {condition: service_healthy}
+      transaction-service: {condition: service_healthy}
+      payment-service: {condition: service_healthy}
+
+networks:
+  vaultpay-network:
+    name: vaultpay-network
 
 volumes:
   postgres_data:

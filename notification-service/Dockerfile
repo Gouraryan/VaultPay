@@ -1,17 +1,12 @@
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /build
+COPY pom.xml .
+COPY src/main/ src/main/
+RUN --mount=type=cache,target=/root/.m2/repository mvn -B -ntp -DskipTests package
 
-#notification-service/Dockerfile
-
-# Step 1: Use Java 17 as base image
 FROM eclipse-temurin:17-jre-alpine
-
-# Step 2: Set working directory inside container
 WORKDIR /app
-
-# Step 3: Copy the built jar file
-COPY target/notification-service-0.0.1-SNAPSHOT.jar app.jar
-
-# Step 4: Expose port
+COPY --from=build /build/target/*.jar app.jar
+USER 10001:10001
 EXPOSE 8085
-
-# Step 5: Run the jar
 ENTRYPOINT ["java", "-jar", "app.jar"]
